@@ -38,13 +38,13 @@ The REST API runs on port 8000. Pipecat's SmallWebRTC runner runs separately on 
 
 - Python 3.11+
 - Node.js 20+
-- Gemini API key and ElevenLabs API key for live voice calls
+- Gemini or Groq API key, plus an ElevenLabs API key, for live voice calls
 
 At repository root:
 
 ```sh
 cp .env.example .env
-# Set GEMINI_API_KEY and ELEVENLABS_API_KEY in .env
+# Set GEMINI_API_KEY (or GROQ_API_KEY) and ELEVENLABS_API_KEY in .env
 cd backend
 python -m venv .venv
 source .venv/bin/activate
@@ -78,9 +78,11 @@ Visit <http://localhost:5173>. FastAPI docs are at <http://localhost:8000/docs>.
 | Variable | Purpose |
 |---|---|
 | `GEMINI_API_KEY` | Gemini model access (required for calls) |
+| `GROQ_API_KEY` | Uses Groq for voice calls when configured; otherwise Gemini is used |
 | `ELEVENLABS_API_KEY` | ElevenLabs STT and TTS (required for calls) |
 | `GEMINI_MODEL` | Defaults to `gemini-3.8-flash` |
 | `GEMINI_FALLBACK_MODEL` | Defaults to `gemini-3.6-flash` for transient primary-model overload |
+| `GROQ_MODEL` | Defaults to `openai/gpt-oss-20b` when `GROQ_API_KEY` is configured |
 | `ELEVENLABS_STT_MODEL` | Defaults to `scribe_v2` |
 | `ELEVENLABS_TTS_MODEL` | Defaults to `eleven_turbo_v2_5` |
 | `ELEVENLABS_VOICE_ID` | Defaults to a public ElevenLabs voice ID; replace with an enabled voice |
