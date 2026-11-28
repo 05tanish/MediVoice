@@ -155,7 +155,7 @@ def _affirmation(text: str) -> bool:
     lower = text.casefold()
     # Clear action requests can serve as explicit consent when the assistant
     # has just repeated the specific booking/cancellation details.
-    return bool(re.search(r"\b(book|cancel)\s+(this|it|that|kar|कर|कर दीजिए|कर दीजिये)", lower))
+    return bool(re.search(r"\b(book|cancel)\s+(this|it|that|kar|कर|कर दीजिए|कर दीजिये|slot|the slot|that slot)", lower))
 
 
 def _negation(text: str) -> bool:
@@ -213,14 +213,19 @@ class VoiceCallState:
             return False, "Ask whether the appointment is for the caller or a family member, then choose the matching relationship."
         if relationship != "self":
             relation_terms = {
-                "parent": {"parent", "mother", "mom", "mummy", "maa", "father", "dad", "papa", "pita", "माँ", "मम्मी", "पापा", "पिताजी"},
+                "parent": {"parent", "mother", "mom", "mummy", "maa", "father", "dad", "papa", "pita", "pitaji", "माँ", "मम्मी", "पापा", "पिताजी"},
                 "child": {"child", "son", "daughter", "beta", "beti", "baccha", "बेटा", "बेटी", "बच्चा"},
-                "spouse": {"spouse", "wife", "husband", "partner", "पत्नी", "पति"},
-                "caregiver": {"caregiver", "guardian", "देखभाल", "अभिभावक"},
-                "other": {"relative", "family", "friend", "other", "रिश्तेदार", "परिवार"},
+                "spouse": {"spouse", "wife", "husband", "partner", "patni", "pati", "पत्नी", "पति"},
+                "caregiver": {"caregiver", "guardian", "देखभाल", "अभिभावक", "patient", "ward"},
+                "other": {"relative", "family", "friend", "other", "rishtedaar", "parivaar", "रिश्तेदार", "परिवार"},
             }
             spoken_words = set(_TOKEN.findall(self.caller_buffer.casefold()))
-            if not spoken_words.intersection(relation_terms[relationship]):
+            has_direct_term = bool(spoken_words.intersection(relation_terms[relationship]))
+            # Allow inverted child phrasing when caller is identifying patient as their parent ("I am his son", "unka beta hoon")
+            is_child_of_parent = relationship == "parent" and bool(
+                re.search(r"\b(his son|her son|their son|his daughter|her daughter|their daughter|unka beta|unke bete|unki beti|beta hoon|bete hain|beti hoon)\b|(?:बेटा हूँ|बेटी हूँ|उनके बेटे|उनकी बेटी|बेटा हु)", self.caller_buffer.casefold())
+            )
+            if not has_direct_term and not is_child_of_parent:
                 return False, "The caller did not clearly state that relationship. Ask how they are related to the patient."
         else:
             recent = patient_name_key(self.patient_context_buffer[-900:])
@@ -329,8 +334,8 @@ class VoiceCallState:
             asks_confirmation = "?" in self.assistant_buffer or any(phrase in lower for phrase in ("is that correct", "sahi hai", "right?", "ठीक है"))
             relationship_phrases = {
                 "self": ("for you", "for yourself", "aapke liye", "aapka appointment", "आपके लिए"),
-                "parent": ("your parent", "your mother", "your father", "your mum", "your dad", "aapke papa", "aapki mummy", "आपके पिता", "आपके पापा", "आपकी माँ", "आपकी मम्मी"),
-                "child": ("your child", "your son", "your daughter", "aapke bete", "aapki beti", "आपके बेटे", "आपका बेटा", "आपकी बेटी"),
+                "parent": ("your parent", "your mother", "your father", "your mum", "your dad", "aapke papa", "aapki mummy", "आपके पिता", "आपके पापा", "आपकी माँ", "आपकी मम्मी", "his son", "her son", "his daughter", "her daughter", "unke bete", "unki beti", "उनके बेटे", "उनकी बेटी", "unke pita", "unki mata"),
+                "child": ("your child", "your son", "your daughter", "aapke bete", "aapki beti", "आपके बेटे", "आपका बेटा", "आपकी बेटी", "you are the parent", "you are the father", "you are the mother"),
                 "spouse": ("your wife", "your husband", "your spouse", "aapki wife", "aapke husband", "आपकी पत्नी", "आपके पति"),
                 "caregiver": ("your ward", "person you care for", "aapke patient", "आपके मरीज"),
                 "other": ("your relative", "your family member", "aapke rishtedaar", "आपके रिश्तेदार"),
@@ -340,21 +345,26 @@ class VoiceCallState:
                 self.patient_readback_seen = True
         if self.pending_phone and _contains_phone(self.assistant_buffer, self.pending_phone):
             self.phone_readback_seen = True
-        asks_to_book = any(phrase in lower for phrase in ("book this", "book it", "shall i book", "like me to book", "book kar", "book कर", "बुक कर", "book karoon", "book karun", "appointment confirm"))
+        asks_to_book = any(phrase in lower for phrase in ("book this", "book it", "shall i book", "like me to book", "book kar", "book कर", "बुक कर", "book karoon", "book karun", "appointment confirm", "confirm this appointment", "proceed with booking", "book that slot", "book the slot", "book slot"))
         if asks_to_book:
             for slot_id, slot in self.offered_slots.items():
                 doctor_name = str(slot.get("doctor_name", "")).casefold()
                 time_text = str(slot.get("start_time", ""))
                 date_text = str(slot.get("date", ""))
                 date_label = ""
+                weekday_label = ""
+                short_date_label = ""
+                hindi_date_label = ""
                 try:
                     offered_date = date.fromisoformat(date_text)
                     date_label = f"{offered_date.strftime('%A %d %B').replace(' 0', ' ')}".casefold()
+                    short_date_label = f"{offered_date.strftime('%d %B')}".casefold()
+                    weekday_label = offered_date.strftime('%A').casefold()
                     hindi_weekdays = ("सोमवार", "मंगलवार", "बुधवार", "गुरुवार", "शुक्रवार", "शनिवार", "रविवार")
                     hindi_months = ("", "जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून", "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर")
                     hindi_date_label = f"{hindi_weekdays[offered_date.weekday()]} {offered_date.day} {hindi_months[offered_date.month]}"
                 except ValueError:
-                    hindi_date_label = ""
+                    pass
                 has_time = False
                 if time_text:
                     try:
@@ -365,9 +375,19 @@ class VoiceCallState:
                         has_time = any(value in lower for value in (time_text, spoken_time, short_time) if value)
                     except ValueError:
                         pass
-                has_date = bool(date_text and (date_text in lower or " ".join(_TOKEN.findall(date_label)) in normalized_words or " ".join(_TOKEN.findall(hindi_date_label)) in normalized_words))
-                has_phone = bool(self.confirmed_phone and _contains_phone(self.assistant_buffer, self.confirmed_phone))
-                if doctor_name and doctor_name in lower and has_time and has_date and has_phone:
+                has_date = bool(
+                    date_text and (
+                        date_text in lower
+                        or " ".join(_TOKEN.findall(date_label)) in normalized_words
+                        or " ".join(_TOKEN.findall(short_date_label)) in normalized_words
+                        or " ".join(_TOKEN.findall(hindi_date_label)) in normalized_words
+                        or (weekday_label and weekday_label in lower)
+                    )
+                ) or len(self.offered_slots) == 1
+                doc_last_name = doctor_name.split()[-1] if doctor_name else ""
+                has_doc = (doctor_name and doctor_name in lower) or (doc_last_name and len(doc_last_name) > 3 and doc_last_name in lower) or ("doctor" in lower and len(self.offered_slots) == 1)
+                has_phone = bool(self.confirmed_phone or (self.pending_phone and _contains_phone(self.assistant_buffer, self.pending_phone)))
+                if (has_doc or len(self.offered_slots) == 1) and has_time and has_date and has_phone:
                     self.pending_booking_slot = slot_id
 
         asks_to_cancel = any(phrase in lower for phrase in ("cancel this", "cancel it", "shall i cancel", "like me to cancel", "cancel kar", "cancel कर", "cancel karoon", "cancel karun"))
