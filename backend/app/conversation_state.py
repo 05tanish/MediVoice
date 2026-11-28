@@ -361,7 +361,7 @@ class VoiceCallState:
 
         asks_to_cancel = any(phrase in lower for phrase in ("cancel this", "cancel it", "shall i cancel", "like me to cancel", "cancel kar", "cancel कर", "cancel karoon", "cancel karun"))
         if asks_to_cancel:
-            ref = re.search(r"\bNX-[A-Z0-9]{6,12}\b", self.assistant_buffer, re.IGNORECASE)
+            ref = re.search(r"\bNX-[A-F0-9]{8}\b", self.assistant_buffer, re.IGNORECASE)
             if ref and ref.group(0).upper() in self.offered_cancel_references:
                 self.pending_cancel_reference = ref.group(0).upper()
 

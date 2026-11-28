@@ -15,6 +15,7 @@ from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 from pipecat.services.elevenlabs.stt import ElevenLabsSTTService
 from pipecat.services.elevenlabs.tts import ElevenLabsTTSService
 from pipecat.services.google.llm import GoogleLLMService
+from pipecat.services.groq.llm import GroqLLMService
 from pipecat.audio.vad.silero import SileroVADAnalyzer
 from pipecat.services.llm_service import FunctionCallParams
 from pipecat.frames.frames import LLMRunFrame
@@ -28,14 +29,16 @@ pipecat_logger.add(sys.stderr, level="INFO")  # Provider debug logs can contain 
 
 
 class ResilientGeminiService(GoogleLLMService):
-    """Switch once to a configured stable model if the primary is temporarily overloaded."""
+    """Fall back to Groq once if Gemini is temporarily unavailable."""
 
     TRANSIENT_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 
-    def __init__(self, *args, fallback_model: str | None = None, **kwargs):
+    def __init__(self, *args, fallback_api_key: str | None = None, fallback_model: str | None = None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fallback_api_key = fallback_api_key
         self.fallback_model = fallback_model
         self.fallback_active = False
+        self._fallback_service = None
 
     async def _stream_response(self, context):
         emitted_chunk = False
@@ -45,18 +48,29 @@ class ResilientGeminiService(GoogleLLMService):
                 yield chunk
         except Exception as error:
             code = getattr(error, "code", None) or getattr(error, "status_code", None)
+            response = getattr(error, "response", None)
+            code = code or getattr(response, "status_code", None)
             if (
                 emitted_chunk
                 or self.fallback_active
                 or not self.fallback_model
-                or self.fallback_model == self._settings.model
+                or (not self.fallback_api_key and self.fallback_model == getattr(self._settings, "model", None))
                 or code not in self.TRANSIENT_STATUS_CODES
             ):
                 raise
-            log.warning("Gemini primary model temporarily unavailable; switching this call to the configured fallback model")
-            await self._update_settings(GoogleLLMService.Settings(model=self.fallback_model))
+            if self.fallback_api_key:
+                log.warning("Gemini primary model temporarily unavailable; using Groq for this response")
+                if self._fallback_service is None:
+                    self._fallback_service = GroqLLMService(
+                        api_key=self.fallback_api_key,
+                        settings=GroqLLMService.Settings(model=self.fallback_model, system_instruction=SYSTEM),
+                    )
+            else:
+                log.warning("Gemini primary model temporarily unavailable; switching to the configured Gemini fallback model")
+                await self._update_settings(GoogleLLMService.Settings(model=self.fallback_model))
             self.fallback_active = True
-            async for chunk in super()._stream_response(context):
+            fallback = self._fallback_service._stream_response(context) if self._fallback_service else super()._stream_response(context)
+            async for chunk in fallback:
                 yield chunk
 
 
@@ -81,8 +95,8 @@ def install_private_runner_logging() -> None:
     pipecat_logger.add = add_filtered_sink
 
 async def bot(runner_args: RunnerArguments):
-    if not all(os.getenv(k) for k in ("GEMINI_API_KEY", "ELEVENLABS_API_KEY")):
-        log.error("Voice session rejected: configure Gemini and ElevenLabs credentials")
+    if not os.getenv("ELEVENLABS_API_KEY") or not (os.getenv("GEMINI_API_KEY") or os.getenv("GROQ_API_KEY")):
+        log.error("Voice session rejected: configure Gemini or Groq, and ElevenLabs credentials")
         return
     transport = SmallWebRTCTransport(
         webrtc_connection=runner_args.webrtc_connection,
@@ -99,22 +113,32 @@ async def bot(runner_args: RunnerArguments):
             keyterms=["MediVoice Clinic", "Dr. Meera Sharma", "Dr. Arjun Nair", "Dr. Kavita Rao", "Dr. Rohan Malhotra", "Dr. Ananya Iyer", "Dr. Vikram Desai", "cardiology", "cardiologist", "dermatology", "dermatologist", "neurology", "orthopedics", "pediatrics", "appointment", "booking reference"],
         ),
     )
-    llm = ResilientGeminiService(
-        api_key=os.environ["GEMINI_API_KEY"],
-        settings=GoogleLLMService.Settings(model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash"), system_instruction=SYSTEM),
-        fallback_model=os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.6-flash"),
-        http_options=HttpOptions(
-            timeout=20000,
-            retry_options=HttpRetryOptions(
-                attempts=3,
-                initial_delay=0.5,
-                max_delay=2.0,
-                exp_base=2.0,
-                jitter=0.25,
-                http_status_codes=[408, 429, 500, 502, 503, 504],
+    # Pipecat's Google service converts provider exceptions into ErrorFrames
+    # inside _process_context, before a surrounding streaming wrapper can
+    # catch them. Prefer Groq when configured so a Gemini outage cannot take
+    # down an active call; Gemini remains the default when Groq is not set.
+    if os.getenv("GROQ_API_KEY"):
+        llm = GroqLLMService(
+            api_key=os.environ["GROQ_API_KEY"],
+            settings=GroqLLMService.Settings(model=os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"), system_instruction=SYSTEM),
+        )
+    else:
+        llm = ResilientGeminiService(
+            api_key=os.environ["GEMINI_API_KEY"],
+            settings=GoogleLLMService.Settings(model=os.getenv("GEMINI_MODEL", "gemini-3.8-flash"), system_instruction=SYSTEM),
+            fallback_model=os.getenv("GEMINI_FALLBACK_MODEL", "gemini-3.6-flash"),
+            http_options=HttpOptions(
+                timeout=20000,
+                retry_options=HttpRetryOptions(
+                    attempts=1,
+                    initial_delay=0.5,
+                    max_delay=2.0,
+                    exp_base=2.0,
+                    jitter=0.25,
+                    http_status_codes=[408, 429, 500, 502, 503, 504],
+                ),
             ),
-        ),
-    )
+        )
     tts = ElevenLabsTTSService(
         api_key=os.environ["ELEVENLABS_API_KEY"],
         settings=ElevenLabsTTSService.Settings(
@@ -179,7 +203,7 @@ async def bot(runner_args: RunnerArguments):
         elif not appointment_reference and not appointment_id:
             result = await asyncio.to_thread(perform_cancellation, phone_number=call_state.confirmed_phone, confirmed_phone=True, confirmed_cancellation=False, patient_name=call_state.confirmed_patient_name)
             call_state.offered_cancel_references = {item["appointment_reference"] for item in result.get("appointments", [])}
-        elif not appointment_reference or appointment_id is not None:
+        elif not appointment_reference or appointment_id is None:
             result = {"success":False,"message":"Use the exact appointment reference shown in the caller's own appointment list, then repeat it and ask for confirmation."}
         elif appointment_reference.upper() not in call_state.offered_cancel_references or call_state.confirmed_cancel_reference != appointment_reference.upper():
             result = {"success":False,"message":"The exact appointment reference and cancellation have not been repeated and explicitly confirmed. Ask for confirmation."}
@@ -191,7 +215,7 @@ async def bot(runner_args: RunnerArguments):
         await params.result_callback(result)
 
     context = LLMContext(messages=[{"role":"user","content":"The caller has just connected. Start with the clinic's opening greeting."}], tools=[check_doctor_availability, confirm_patient_identity, book_appointment, cancel_appointment])
-    user_agg, assistant_agg = LLMContextAggregatorPair(context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()), assistant_params=LLMAssistantAggregatorParams())
+    user_agg, assistant_agg = LLMContextAggregatorPair(context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer(), user_turn_stop_timeout=1.5), assistant_params=LLMAssistantAggregatorParams())
 
     pipeline = Pipeline([transport.input(), stt, GuardProcessor(), user_agg, llm, GuardProcessor(assistant=True), tts, transport.output(), assistant_agg])
     task = PipelineTask(pipeline, params=PipelineParams(allow_interruptions=True, enable_metrics=True, enable_usage_metrics=True))
