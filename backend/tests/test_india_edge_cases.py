@@ -150,3 +150,40 @@ def test_patient_identity_rejection_does_not_confirm_profile():
     state.observe_assistant("Ramesh Kumar, your father, sahi hai?")
     state.observe_caller("nahi")
     assert state.confirmed_patient_name is None
+
+
+def test_phone_confirmation_with_number_word_does_not_wipe_state():
+    state = VoiceCallState()
+    state.observe_caller("9876543210")
+    state.observe_assistant("Your number is 9876543210, is that correct?")
+    state.observe_caller("Yes, that is my phone number")
+    assert state.confirmed_phone == "+919876543210"
+    state.observe_caller("Appointment is for my father Ramesh Kumar")
+    assert state.stage_patient_identity("Ramesh Kumar", "parent")[0]
+    state.observe_assistant("Ramesh Kumar, your father, is that correct?")
+    state.observe_caller("yes")
+    assert state.confirmed_patient_name == "Ramesh Kumar"
+    state.observe_caller("What is my booking reference number?")
+    assert state.confirmed_phone == "+919876543210"
+    assert state.confirmed_patient_name == "Ramesh Kumar"
+
+
+def test_same_utterance_phone_and_patient_context_preserved():
+    state = VoiceCallState()
+    state.observe_caller("My number is 9876543210, booking for my father Ramesh Kumar")
+    state.observe_assistant("Your number is 9876543210, is that correct?")
+    state.observe_caller("yes, 9876543210")
+    assert state.confirmed_phone == "+919876543210"
+    assert state.stage_patient_identity("Ramesh Kumar", "parent")[0]
+
+
+def test_clinic_closed_defaults_to_sunday(monkeypatch):
+    from app.services import clinic_closed
+    monkeypatch.delenv("CLOSED_WEEKDAYS", raising=False)
+    monkeypatch.delenv("CLINIC_CLOSED_DATES", raising=False)
+    assert clinic_closed(date(2026, 11, 29)) is True   # Sunday
+    assert clinic_closed(date(2026, 11, 30)) is False  # Monday
+    monkeypatch.setenv("CLOSED_WEEKDAYS", "")
+    assert clinic_closed(date(2026, 11, 29)) is True
+    monkeypatch.setenv("CLOSED_WEEKDAYS", "none")
+    assert clinic_closed(date(2026, 11, 29)) is False

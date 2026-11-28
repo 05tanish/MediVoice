@@ -255,11 +255,22 @@ class VoiceCallState:
                 self.pending_patient_relationship = None
                 self.patient_readback_seen = False
                 self.assistant_buffer = ""
-                self.patient_context_buffer = ""
+                self.patient_context_buffer = text[-1800:]
+                return
+            self.patient_context_buffer = (self.patient_context_buffer + " " + text)[-1800:]
+            if self.pending_phone and number == self.pending_phone and self.phone_readback_seen and _affirmation(text):
+                self.confirmed_phone = self.pending_phone
+                self.pending_phone = None
+                self.phone_readback_seen = False
             return
         self.patient_context_buffer = (self.patient_context_buffer + " " + text)[-1800:]
+        tokens = set(_TOKEN.findall(text.casefold()))
         number_cues = {"number", "phone", "mobile", "नंबर", "फोन", "मोबाइल", "फ़ोन"}
-        if set(_TOKEN.findall(text.casefold())) & number_cues:
+        change_cues = {"change", "different", "wrong", "galat", "actually", "instead", "new", "naya", "dusra", "badal", "गलत", "बदल", "दूसरा", "नया"}
+        has_digits = any(t.lstrip("+").isdigit() or t in _DIGITS for t in tokens)
+        if (tokens & number_cues) and not _affirmation(text) and (
+            _negation(text) or bool(tokens & change_cues) or has_digits or not self.confirmed_phone
+        ):
             self.confirmed_phone = None
             self.pending_phone = None
             self.phone_readback_seen = False

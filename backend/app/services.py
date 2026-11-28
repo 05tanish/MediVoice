@@ -34,7 +34,13 @@ def canonical_speciality(value: str | None) -> str | None:
 
 
 def clinic_closed(day: date) -> bool:
-    weekly = {int(x) for x in os.getenv("CLOSED_WEEKDAYS", "").split(",") if x.strip().isdigit()}
+    raw_weekdays = os.getenv("CLOSED_WEEKDAYS", "").strip()
+    if not raw_weekdays:
+        weekly = {6}
+    elif raw_weekdays.lower() in {"none", "off"}:
+        weekly = set()
+    else:
+        weekly = {int(x) for x in raw_weekdays.split(",") if x.strip().isdigit()}
     holidays = {x.strip() for x in os.getenv("CLINIC_CLOSED_DATES", "").split(",") if x.strip()}
     return day.weekday() in weekly or day.isoformat() in holidays
 
@@ -129,8 +135,9 @@ def cancel(db: Session, *, phone_number: str, confirmed_phone: bool, confirmed_c
     if not patient_name or len(patient_name_key(patient_name)) < 2:
         raise DomainError(400, "Identify the named patient before cancelling an appointment on a shared contact number.")
     phone = normalize_phone(phone_number)
+    ref = appointment_reference.strip().upper() if appointment_reference else None
     query = select(Appointment).where(Appointment.phone_number == phone, Appointment.status == "confirmed")
-    if appointment_reference: query = query.where(Appointment.appointment_reference == appointment_reference)
+    if ref: query = query.where(Appointment.appointment_reference == ref)
     if appointment_id: query = query.where(Appointment.id == appointment_id)
     matches = list(db.scalars(query.order_by(Appointment.appointment_date, Appointment.start_time)))
     if patient_name:
@@ -138,7 +145,7 @@ def cancel(db: Session, *, phone_number: str, confirmed_phone: bool, confirmed_c
         matches = [row for row in matches if patient_name_key(row.patient_name or "") == wanted_name]
     if not matches:
         prior_query = select(Appointment).where(Appointment.phone_number == phone)
-        if appointment_reference: prior_query = prior_query.where(Appointment.appointment_reference == appointment_reference)
+        if ref: prior_query = prior_query.where(Appointment.appointment_reference == ref)
         if appointment_id: prior_query = prior_query.where(Appointment.id == appointment_id)
         prior = db.scalar(prior_query)
         if prior and patient_name and patient_name_key(prior.patient_name or "") != patient_name_key(patient_name):

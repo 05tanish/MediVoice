@@ -20,7 +20,7 @@ async def lifespan(app: FastAPI):
     yield
 
 app = FastAPI(title="MediVoice Clinic API", version="1.0.0", description="Appointment API and data services for the MediVoice voice receptionist.", lifespan=lifespan)
-origins = os.getenv("CORS_ORIGINS", os.getenv("FRONTEND_URL", "http://localhost:5173")).split(",")
+origins = [o.strip() for o in (os.getenv("CORS_ORIGINS") or os.getenv("FRONTEND_URL") or "http://localhost:5173").split(",") if o.strip()]
 app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=False, allow_methods=["GET", "POST"], allow_headers=["*"])
 
 class BookingInput(BaseModel):
@@ -41,7 +41,7 @@ def execute_domain(fn):
     except DomainError as e: raise HTTPException(e.status, e.detail)
 
 @app.get("/api/health")
-def health(): return {"status":"ok", "service":"medivoice-clinic-api", "voice_ready":bool(os.getenv("GEMINI_API_KEY") and os.getenv("ELEVENLABS_API_KEY"))}
+def health(): return {"status":"ok", "service":"medivoice-clinic-api", "voice_ready":bool((os.getenv("GEMINI_API_KEY") or os.getenv("GROQ_API_KEY")) and os.getenv("ELEVENLABS_API_KEY"))}
 
 @app.get("/api/doctors")
 def doctors(db: Session = Depends(get_db)):

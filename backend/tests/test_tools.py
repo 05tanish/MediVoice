@@ -19,7 +19,7 @@ def test_voice_tools_require_confirmation_and_enforce_ownership():
     assert booked["success"] is True
     wrong_owner = cancel_appointment("9876543211",True,True,booked["appointment"]["appointment_reference"],patient_name="Aarav Mehta")
     assert wrong_owner["success"] is False
-    cancelled = cancel_appointment("9876543210",True,True,booked["appointment"]["appointment_reference"],patient_name="Aarav Mehta")
+    cancelled = cancel_appointment("9876543210",True,True,booked["appointment"]["appointment_reference"].lower(),patient_name="Aarav Mehta")
     assert cancelled["success"] is True
 
 def test_voice_tool_rejects_invalid_phone_number():

@@ -29,16 +29,14 @@ pipecat_logger.add(sys.stderr, level="INFO")  # Provider debug logs can contain 
 
 
 class ResilientGeminiService(GoogleLLMService):
-    """Fall back to Groq once if Gemini is temporarily unavailable."""
+    """Switch once to a configured stable Gemini model if the primary is temporarily unavailable."""
 
     TRANSIENT_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 
-    def __init__(self, *args, fallback_api_key: str | None = None, fallback_model: str | None = None, **kwargs):
+    def __init__(self, *args, fallback_model: str | None = None, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fallback_api_key = fallback_api_key
         self.fallback_model = fallback_model
         self.fallback_active = False
-        self._fallback_service = None
 
     async def _stream_response(self, context):
         emitted_chunk = False
@@ -54,23 +52,14 @@ class ResilientGeminiService(GoogleLLMService):
                 emitted_chunk
                 or self.fallback_active
                 or not self.fallback_model
-                or (not self.fallback_api_key and self.fallback_model == getattr(self._settings, "model", None))
+                or self.fallback_model == getattr(self._settings, "model", None)
                 or code not in self.TRANSIENT_STATUS_CODES
             ):
                 raise
-            if self.fallback_api_key:
-                log.warning("Gemini primary model temporarily unavailable; using Groq for this response")
-                if self._fallback_service is None:
-                    self._fallback_service = GroqLLMService(
-                        api_key=self.fallback_api_key,
-                        settings=GroqLLMService.Settings(model=self.fallback_model, system_instruction=SYSTEM),
-                    )
-            else:
-                log.warning("Gemini primary model temporarily unavailable; switching to the configured Gemini fallback model")
-                await self._update_settings(GoogleLLMService.Settings(model=self.fallback_model))
+            log.warning("Gemini primary model temporarily unavailable; switching this call to the configured fallback model")
+            await self._update_settings(GoogleLLMService.Settings(model=self.fallback_model))
             self.fallback_active = True
-            fallback = self._fallback_service._stream_response(context) if self._fallback_service else super()._stream_response(context)
-            async for chunk in fallback:
+            async for chunk in super()._stream_response(context):
                 yield chunk
 
 
@@ -130,7 +119,7 @@ async def bot(runner_args: RunnerArguments):
             http_options=HttpOptions(
                 timeout=20000,
                 retry_options=HttpRetryOptions(
-                    attempts=1,
+                    attempts=2,
                     initial_delay=0.5,
                     max_delay=2.0,
                     exp_base=2.0,
@@ -176,18 +165,24 @@ async def bot(runner_args: RunnerArguments):
 
     async def book_appointment(params: FunctionCallParams, phone_number: str, doctor_id: int, appointment_slot_id: int, confirmed_phone: bool = False, confirmed_booking: bool = False, patient_name: str | None = None):
         """Book the chosen doctor slot after the caller confirms their spoken phone number and exact appointment."""
+        try:
+            slot_id_int = int(appointment_slot_id)
+            doctor_id_int = int(doctor_id)
+        except (TypeError, ValueError):
+            await params.result_callback({"success":False,"message":"Invalid doctor or slot selection. Check availability and ask the caller to select an offered time."})
+            return
         canonical = normalize_phone(phone_number)
-        offered = call_state.offered_slots.get(appointment_slot_id)
+        offered = call_state.offered_slots.get(slot_id_int)
         if not call_state.active or not canonical or canonical != call_state.confirmed_phone:
             result = {"success":False,"message":"The caller's spoken phone number has not been confirmed in this call. Read it back and ask again."}
-        elif not offered or int(offered["doctor_id"]) != doctor_id:
+        elif not offered or int(offered["doctor_id"]) != doctor_id_int:
             result = {"success":False,"message":"That slot was not offered in this call. Check availability and ask the caller to select an offered time."}
         elif not call_state.confirmed_patient_name or not patient_name or patient_name_key(patient_name) != patient_name_key(call_state.confirmed_patient_name):
             result = {"success":False,"message":"The named patient and their relationship have not been confirmed in this call. Ask who the appointment is for and confirm the readback."}
-        elif call_state.confirmed_booking_slot != appointment_slot_id:
+        elif call_state.confirmed_booking_slot != slot_id_int:
             result = {"success":False,"message":"The exact doctor, date, time, and phone number have not yet been repeated and explicitly confirmed. Ask for confirmation."}
         else:
-            result = await asyncio.to_thread(create_booking, phone_number=call_state.confirmed_phone, doctor_id=doctor_id, appointment_slot_id=appointment_slot_id, confirmed_phone=True, confirmed_booking=True, patient_name=call_state.confirmed_patient_name, relationship_to_booker=call_state.confirmed_patient_relationship, idempotency_key=call_state.booking_key(appointment_slot_id))
+            result = await asyncio.to_thread(create_booking, phone_number=call_state.confirmed_phone, doctor_id=doctor_id_int, appointment_slot_id=slot_id_int, confirmed_phone=True, confirmed_booking=True, patient_name=call_state.confirmed_patient_name, relationship_to_booker=call_state.confirmed_patient_relationship, idempotency_key=call_state.booking_key(slot_id_int))
             if result.get("success"):
                 # Preserve the persisted result for dashboard recovery; require fresh patient/slot confirmation for another booking.
                 call_state.confirmed_booking_slot = None
@@ -203,7 +198,7 @@ async def bot(runner_args: RunnerArguments):
         elif not appointment_reference and not appointment_id:
             result = await asyncio.to_thread(perform_cancellation, phone_number=call_state.confirmed_phone, confirmed_phone=True, confirmed_cancellation=False, patient_name=call_state.confirmed_patient_name)
             call_state.offered_cancel_references = {item["appointment_reference"] for item in result.get("appointments", [])}
-        elif not appointment_reference or appointment_id is None:
+        elif not appointment_reference or appointment_id is not None:
             result = {"success":False,"message":"Use the exact appointment reference shown in the caller's own appointment list, then repeat it and ask for confirmation."}
         elif appointment_reference.upper() not in call_state.offered_cancel_references or call_state.confirmed_cancel_reference != appointment_reference.upper():
             result = {"success":False,"message":"The exact appointment reference and cancellation have not been repeated and explicitly confirmed. Ask for confirmation."}
